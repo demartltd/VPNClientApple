@@ -10,7 +10,8 @@ enum FontAwesomeBrands {
         ("\u{e61b}", URL(string: "https://x.com/DemarLtd")!),
         ("\u{e671}", URL(string: "https://bsky.app/profile/demarltd.bsky.social/")!),
         ("\u{e618}", URL(string: "https://www.threads.com/@demarltd")!),
-        ("\u{f2c6}", URL(string: "https://t.me/demarproxy")!),
+        ("\u{f2c6}", URL(string: "https://t.me/demarvpn")!),
+        ("\u{f09b}", URL(string: "https://github.com/demartltd/VPNClientApple")!),
     ]
 
     static func register() {
