@@ -2,6 +2,18 @@
 import Foundation
 import NetworkExtension
 
+/// macOS treats a missing NE heartbeat as launch failure only after `startTunnel`.
+enum VpnConnectStallPolicy {
+    static func macosShouldFailLaunch(
+        connectInFlight: Bool,
+        launchElapsed: TimeInterval,
+        launchTimeout: TimeInterval,
+        heartbeatMissing: Bool
+    ) -> Bool {
+        connectInFlight && launchElapsed >= launchTimeout && heartbeatMissing
+    }
+}
+
 /// Observes the app's packet-tunnel `NEVPNConnection` and maps status into UI state.
 
 @MainActor
@@ -17,6 +29,8 @@ final class VpnStatusMonitor {
     private weak var trackedConnection: NEVPNConnection?
     private var connectAttemptActive = false
     private var connectingSince: Date?
+    /// 3s NE launch clock starts when `startTunnel` is in flight, not when WL host is still joining.
+    private var tunnelLaunchSince: Date?
     private var disconnectingSince: Date?
     private var connectFailureGraceTask: Task<Void, Never>?
     private var lastTrackedNeStatus: NEVPNStatus?
@@ -66,6 +80,7 @@ final class VpnStatusMonitor {
         connectFailureGraceTask?.cancel()
         connectAttemptActive = true
         connectingSince = Date()
+        tunnelLaunchSince = nil
         lastDeliveredState = nil
         startConnectProbe()
         startPolling()
@@ -81,7 +96,7 @@ final class VpnStatusMonitor {
                     return
                 }
                 if let since = self.connectingSince,
-                   Self.shouldFailStalledConnect(elapsed: Date().timeIntervalSince(since))
+                   self.shouldFailStalledConnect(elapsed: Date().timeIntervalSince(since))
                 {
                     self.finishConnectAttempt(
                         Self.resolveFailureState() ?? .error(message: Self.connectFailedMessage()),
@@ -98,6 +113,7 @@ final class VpnStatusMonitor {
         connectFailureGraceTask = nil
         connectAttemptActive = false
         connectingSince = nil
+        tunnelLaunchSince = nil
         if case .error = state {
             if controller.isConnectInFlight {
                 controller.cancelConnectOperation()
@@ -159,6 +175,7 @@ final class VpnStatusMonitor {
         connectFailureGraceTask = nil
         connectAttemptActive = false
         connectingSince = nil
+        tunnelLaunchSince = nil
         startPolling()
     }
     func stop() {
@@ -324,7 +341,7 @@ final class VpnStatusMonitor {
                 )
                 return
             }
-            if Self.shouldFailStalledConnect(elapsed: elapsed),
+            if shouldFailStalledConnect(elapsed: elapsed),
                let failure = Self.resolveFailureState()
             {
                 finishConnectAttempt(failure, logReason: "connect-stall-diag")
@@ -337,6 +354,7 @@ final class VpnStatusMonitor {
             connectFailureGraceTask = nil
             connectAttemptActive = false
             connectingSince = nil
+            tunnelLaunchSince = nil
             disconnectingSince = nil
         } else if connectAttemptActive, neStatus == .disconnected {
             Self.importPendingDiagLines()
@@ -345,9 +363,7 @@ final class VpnStatusMonitor {
                 return
             }
             let elapsed = connectingSince.map { Date().timeIntervalSince($0) } ?? 0
-            if elapsed >= Self.extensionLaunchTimeout,
-               Self.shouldFailStalledConnect(elapsed: elapsed)
-            {
+            if shouldFailStalledConnect(elapsed: elapsed) {
                 finishConnectAttempt(.error(message: Self.connectFailedMessage()), logReason: reason)
                 return
             }
@@ -355,6 +371,7 @@ final class VpnStatusMonitor {
             resolved = .connecting
         } else if case .disconnected = resolved, !connectAttemptActive {
             connectingSince = nil
+            tunnelLaunchSince = nil
             disconnectingSince = nil
             if neStatus == .disconnected,
                Self.neWasEstablished(previousNeStatus),
@@ -365,6 +382,7 @@ final class VpnStatusMonitor {
         } else if case .error = resolved {
             connectAttemptActive = false
             connectingSince = nil
+            tunnelLaunchSince = nil
             disconnectingSince = nil
         } else if case .disconnecting = resolved, !connectAttemptActive {
             if disconnectingSince == nil { disconnectingSince = Date() }
@@ -454,11 +472,25 @@ final class VpnStatusMonitor {
             AppLog.shared.append(line)
         }
     }
-    private static func shouldFailStalledConnect(elapsed: TimeInterval) -> Bool {
+    private func shouldFailStalledConnect(elapsed: TimeInterval) -> Bool {
         #if os(macOS)
-        if elapsed < extensionLaunchTimeout { return false }
-        if VpnSharedStore.extensionHeartbeatPhase() == nil { return true }
-        if elapsed >= connectStallTimeout,
+        let inFlight = controller.isConnectInFlight
+        if inFlight {
+            if tunnelLaunchSince == nil { tunnelLaunchSince = Date() }
+        } else {
+            tunnelLaunchSince = nil
+        }
+        let launchElapsed = tunnelLaunchSince.map { Date().timeIntervalSince($0) } ?? 0
+        if VpnConnectStallPolicy.macosShouldFailLaunch(
+            connectInFlight: inFlight,
+            launchElapsed: launchElapsed,
+            launchTimeout: Self.extensionLaunchTimeout,
+            heartbeatMissing: VpnSharedStore.extensionHeartbeatPhase() == nil
+        ) {
+            return true
+        }
+        guard inFlight else { return false }
+        if elapsed >= Self.connectStallTimeout,
            VpnSharedStore.loadControlState()?.lowercased() != "connected"
         {
             return true
@@ -466,7 +498,7 @@ final class VpnStatusMonitor {
         return false
         #else
         // Extension may spend ~10–15s settling NE path after capture before core-started.
-        if elapsed < connectStallTimeout { return false }
+        if elapsed < Self.connectStallTimeout { return false }
         let phase = VpnSharedStore.extensionHeartbeatPhase() ?? ""
         if phase == "core-starting" || phase == "core-settling" || phase == "startTunnel" {
             guard let snapshot = VpnSharedStore.extensionHeartbeatSnapshot(),

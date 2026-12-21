@@ -31,6 +31,33 @@ final class VpnStabilityTests: XCTestCase {
         XCTAssertTrue(lines.last?.hasSuffix("-11") == true)
     }
 
+    func testMacosLaunchStallWaitsUntilTunnelStart() {
+        XCTAssertFalse(
+            VpnConnectStallPolicy.macosShouldFailLaunch(
+                connectInFlight: false,
+                launchElapsed: 8,
+                launchTimeout: 3,
+                heartbeatMissing: true
+            )
+        )
+        XCTAssertTrue(
+            VpnConnectStallPolicy.macosShouldFailLaunch(
+                connectInFlight: true,
+                launchElapsed: 3,
+                launchTimeout: 3,
+                heartbeatMissing: true
+            )
+        )
+        XCTAssertFalse(
+            VpnConnectStallPolicy.macosShouldFailLaunch(
+                connectInFlight: true,
+                launchElapsed: 2.9,
+                launchTimeout: 3,
+                heartbeatMissing: true
+            )
+        )
+    }
+
     func testReconfigurePolicyDoesNotSoftRestartOnWake() {
         XCTAssertFalse(VpnReconfigurePolicy.shouldSoftRestartWhenRoutesUnchanged(reason: "wake"))
         XCTAssertFalse(VpnReconfigurePolicy.shouldSoftRestartWhenRoutesUnchanged(reason: "pathChanged"))
