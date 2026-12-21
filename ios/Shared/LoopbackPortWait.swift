@@ -4,7 +4,8 @@ import Foundation
 /// Poll until TCP connect to IPv4 host:port succeeds (OpenFlux host SOCKS readiness).
 enum LoopbackPortWait {
   static let pollMs: UInt64 = 200
-  static let hostReadyTimeoutMs: UInt64 = 12_000
+  static let hostReadyTimeoutMs: UInt64 = 8_000
+  static let hostConnectedTimeoutMs: UInt64 = 18_000
   static let tunnelWaitTimeoutMs: UInt64 = 8_000
   static let defaultSocksHost = "127.0.0.1"
   static let defaultSocksPort = 11080
@@ -19,6 +20,16 @@ enum LoopbackPortWait {
     while Date() < deadline {
       if canConnect(host: host, port: port) { return true }
       usleep(useconds_t(pollMs * 1000))
+    }
+    return canConnect(host: host, port: port)
+  }
+
+  /// Host wait: yields between probes so the UI thread is never parked in `usleep`.
+  static func waitUntilReady(host: String, port: Int, timeoutMs: UInt64) async -> Bool {
+    let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+    while Date() < deadline {
+      if canConnect(host: host, port: port) { return true }
+      try? await Task.sleep(nanoseconds: pollMs * 1_000_000)
     }
     return canConnect(host: host, port: port)
   }

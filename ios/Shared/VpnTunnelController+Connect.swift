@@ -32,46 +32,52 @@ extension VpnTunnelController {
           finish(.failure(VpnTunnelError.missingPayload))
           return
         }
+        let continueConnect = {
+          if let host = payload.uplinkHost, !host.isEmpty {
+            self.diag("reconnect payload loaded with uplinkHost=\(host)")
+          } else {
+            self.diag("reconnect payload loaded without uplinkHost")
+          }
+          let sessionId = Self.newSessionId()
+          self.prepareManagerForConnect(
+            manager,
+            payload: payload,
+            sessionId: sessionId,
+            connectTriggerSource: triggerSource
+          ) { prepareResult in
+            switch prepareResult {
+            case let .failure(error):
+              finish(.failure(error))
+            case let .success(preparedManager):
+              self.startExistingManagerTunnel(
+                manager: preparedManager,
+                payload: payload,
+                sessionId: sessionId,
+                connectTriggerSource: triggerSource,
+                operationGeneration: generation,
+                completion: finish
+              )
+            }
+          }
+        }
         if VpnSharedStore.loadOpenFluxSidecar() != nil {
           guard let ensure = VpnHostHooks.ensureOpenFluxForReconnect else {
             self.diag("reconnect OpenFlux blocked: host SOCKS hook missing")
             finish(.failure(VpnTunnelError.openFluxHostRequired))
             return
           }
-          do {
-            try ensure()
-          } catch {
-            self.diag("reconnect OpenFlux start failed: \(error.localizedDescription)")
-            finish(.failure(error))
-            return
+          Task.detached(priority: .userInitiated) {
+            do {
+              try await ensure()
+              continueConnect()
+            } catch {
+              self.diag("reconnect OpenFlux start failed: \(error.localizedDescription)")
+              finish(.failure(error))
+            }
           }
+          return
         }
-        if let host = payload.uplinkHost, !host.isEmpty {
-          self.diag("reconnect payload loaded with uplinkHost=\(host)")
-        } else {
-          self.diag("reconnect payload loaded without uplinkHost")
-        }
-        let sessionId = Self.newSessionId()
-        self.prepareManagerForConnect(
-          manager,
-          payload: payload,
-          sessionId: sessionId,
-          connectTriggerSource: triggerSource
-        ) { prepareResult in
-          switch prepareResult {
-          case let .failure(error):
-            finish(.failure(error))
-          case let .success(preparedManager):
-            self.startExistingManagerTunnel(
-              manager: preparedManager,
-              payload: payload,
-              sessionId: sessionId,
-              connectTriggerSource: triggerSource,
-              operationGeneration: generation,
-              completion: finish
-            )
-          }
-        }
+        continueConnect()
       }
     }
   }

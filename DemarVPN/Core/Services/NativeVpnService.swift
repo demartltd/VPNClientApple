@@ -32,8 +32,32 @@ final class NativeVpnService: VpnControlling, @unchecked Sendable {
         let adBlock = TunSettingsStore.effectiveAdBlockEnabled(isFree: isFree)
         let tunFp = TunSettingsStore.fingerprint(isFree: isFree, whiteListVpnMode: wlMode)
         let refreshAssets = Self.shouldRefreshAssets()
-        let (plan, endpointAddresses, bypassExcludeIPs, configJson, adsPath, missingGeosite) =
-            try await Task.detached(priority: .userInitiated) {
+        if let ofx {
+            try VpnSharedStore.saveOpenFluxSidecar(
+                link: ofx.openfluxLink,
+                socksHost: ofx.server,
+                socksPort: ofx.port
+            )
+            // Host in-process liboflux (same idea as Libbox). Not Packet Tunnel:
+            // spawn is EPERM; liboflux+Libbox in one process = dual Go abort.
+            do {
+                try await OpenFluxHostProcess.start(
+                    link: ofx.openfluxLink,
+                    socksHost: ofx.server,
+                    socksPort: ofx.port
+                )
+            } catch {
+                VpnSharedStore.clearOpenFluxSidecar()
+                OpenFluxHostProcess.stop()
+                throw error
+            }
+        } else {
+            VpnSharedStore.clearOpenFluxSidecar()
+            OpenFluxHostProcess.stop()
+        }
+        let built: (SingBoxConnectPlan, [String], [String], String, String?, [String])
+        do {
+            built = try await Task.detached(priority: .userInitiated) {
             let base = server.connectPlan
             let ips: [String]
             var plan: SingBoxConnectPlan
@@ -49,7 +73,13 @@ final class NativeVpnService: VpnControlling, @unchecked Sendable {
                 }
                 plan = base.pinEndpoint(to: ips)
             }
-            let exclude = BypassExcludeIPCache.load(fingerprint: tunFp) ?? []
+            var exclude = BypassExcludeIPCache.load(fingerprint: tunFp) ?? []
+            if ofx != nil {
+                // First WL connect must exclude carrier A-records before TUN capture.
+                let anti = Self.resolveBypassExcludeIPs(SingBoxConnectPlan.openfluxAntiLoopDomains)
+                exclude = Array(Set(exclude + anti + OpenFluxHostProcess.snapshotCarrierIPs())).sorted()
+                BypassExcludeIPCache.save(fingerprint: tunFp, ips: exclude)
+            }
             let assetDir = try VpnAppGroup.assetDirectoryURL()
             try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
             let geositeTags = plan.bypassRuleSets.filter(\.isGeosite).map(\.tag)
@@ -72,25 +102,17 @@ final class NativeVpnService: VpnControlling, @unchecked Sendable {
                 adsPath: adsPath
             )
             return (plan, ips, exclude, json, adsPath, missing)
-        }.value
-        try VpnSharedStore.saveBypassGeoipTags(plan.geoipBypassTags)
-        if let ofx {
-            try VpnSharedStore.saveOpenFluxSidecar(
-                link: ofx.openfluxLink,
-                socksHost: ofx.server,
-                socksPort: ofx.port
-            )
-            // Host in-process liboflux (same idea as Libbox). Not Packet Tunnel:
-            // spawn is EPERM; liboflux+Libbox in one process = dual Go abort.
-            try OpenFluxHostProcess.start(
-                link: ofx.openfluxLink,
-                socksHost: ofx.server,
-                socksPort: ofx.port
-            )
-        } else {
-            VpnSharedStore.clearOpenFluxSidecar()
-            OpenFluxHostProcess.stop()
+            }.value
+        } catch {
+            if ofx != nil {
+                VpnSharedStore.clearOpenFluxSidecar()
+                OpenFluxHostProcess.stop()
+            }
+            throw error
         }
+        let (plan, endpointAddresses, bypassExcludeIPs, configJson, adsPath, missingGeosite) = built
+        try VpnSharedStore.saveBypassGeoipTags(plan.geoipBypassTags)
+        Self.noteExcludeIPs(bypassExcludeIPs + endpointAddresses)
         let sessionId = Self.newSessionId()
         await MainActor.run {
             if adBlock, adsPath == nil {
@@ -149,6 +171,31 @@ final class NativeVpnService: VpnControlling, @unchecked Sendable {
             controller.waitUntilDisconnected(timeout: 8) { _ in c.resume() }
         }
         OpenFluxHostProcess.stop()
+        noteExcludeIPs([])
+    }
+
+    /// Telemost ICE / media IPs learned after TUN is up — merge, never replace site excludes.
+    static func mergeCarrierExcludes(_ ips: [String]) {
+        guard !ips.isEmpty else { return }
+        excludeLock.lock()
+        let before = lastExcludeIPs
+        lastExcludeIPs.formUnion(ips)
+        let merged = lastExcludeIPs.sorted()
+        let changed = lastExcludeIPs != before
+        excludeLock.unlock()
+        guard changed else { return }
+        VpnTunnelController.shared.sendProviderCommand(
+            "reapplyExcludes:" + merged.joined(separator: ",")
+        ) { _ in }
+    }
+
+    private static let excludeLock = NSLock()
+    private static var lastExcludeIPs = Set<String>()
+
+    private static func noteExcludeIPs(_ ips: [String]) {
+        excludeLock.lock()
+        lastExcludeIPs = Set(ips)
+        excludeLock.unlock()
     }
 
     private static func shouldRefreshAssets() -> Bool {
@@ -174,7 +221,8 @@ final class NativeVpnService: VpnControlling, @unchecked Sendable {
         Task.detached(priority: .utility) {
             let fresh = resolveBypassExcludeIPs(hosts)
             BypassExcludeIPCache.save(fingerprint: fingerprint, ips: fresh)
-            let merged = Array(Set(uplinkIPs + fresh)).sorted()
+            let merged = Array(Set(uplinkIPs + fresh + OpenFluxHostProcess.snapshotCarrierIPs())).sorted()
+            noteExcludeIPs(merged)
             guard !merged.isEmpty else { return }
             ctrl.sendProviderCommand("reapplyExcludes:" + merged.joined(separator: ",")) { result in
                 Task { @MainActor in

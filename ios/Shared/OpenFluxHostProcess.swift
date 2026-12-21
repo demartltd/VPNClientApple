@@ -7,31 +7,75 @@ import AVFoundation
 /// iOS forbids `posix_spawn` in both the app and Packet Tunnel (EPERM).
 enum OpenFluxHostProcess {
   static var isRunning: Bool { OpenFluxNative.isRunning() }
+  /// New public carrier IPv4s discovered after SOCKS is up (Telemost ICE / media).
+  static var onCarrierIPs: (([String]) -> Void)?
 
   #if os(iOS)
   private static var player: AVAudioPlayer?
   private static var interruptionObserver: NSObjectProtocol?
   #endif
+  private static let stateLock = NSLock()
+  private static var carrierIPs = Set<String>()
+  private static var watchTask: Task<Void, Never>?
+  private static var startTask: Task<Void, Error>?
+
+  static func snapshotCarrierIPs() -> [String] {
+    stateLock.lock(); defer { stateLock.unlock() }
+    return carrierIPs.sorted()
+  }
 
   /// Start SOCKS from App Group sidecar if present (Control Center / reconnect).
-  static func ensureSidecarRunning() throws {
+  static func ensureSidecarRunning() async throws {
     guard let cfg = VpnSharedStore.loadOpenFluxSidecar() else { return }
     if isRunning {
       beginBackgroundKeepAlive()
+      beginCarrierWatch()
       return
     }
-    try start(link: cfg.link, socksHost: cfg.socksHost, socksPort: cfg.socksPort)
+    try await start(link: cfg.link, socksHost: cfg.socksHost, socksPort: cfg.socksPort)
   }
 
-  static func start(link: String, socksHost: String, socksPort: Int) throws {
+  static func start(link: String, socksHost: String, socksPort: Int) async throws {
+    let task: Task<Void, Error> = {
+      stateLock.lock()
+      defer { stateLock.unlock() }
+      if let startTask { return startTask }
+      let created = Task.detached(priority: .userInitiated) {
+        try await startOnWorker(link: link, socksHost: socksHost, socksPort: socksPort)
+      }
+      startTask = created
+      return created
+    }()
+    defer {
+      stateLock.lock()
+      if startTask == task { startTask = nil }
+      stateLock.unlock()
+    }
+    try await task.value
+  }
+
+  static func stop() {
+    watchTask?.cancel()
+    watchTask = nil
+    stateLock.lock()
+    carrierIPs.removeAll()
+    startTask?.cancel()
+    startTask = nil
+    stateLock.unlock()
+    OpenFluxNative.stop()
+    endBackgroundKeepAlive()
+  }
+
+  private static func startOnWorker(link: String, socksHost: String, socksPort: Int) async throws {
     let decoded = try OpenFluxLink.decode(link)
     let work = try workDir()
     let cookiesURL = work.appendingPathComponent("cookies.json")
     let (host, port) = LoopbackPortWait.normalizedSocks(host: socksHost, port: socksPort)
     let socks = "\(host):\(port)"
 
-    if let err = OpenFluxNative.startBoards(
-      withURL: decoded.boardsUrl,
+    if let err = OpenFluxNative.startClient(
+      withTransport: decoded.transport,
+      url: decoded.carrierUrl,
       secret: decoded.secret,
       socksHost: host,
       socksPort: Int32(port),
@@ -44,7 +88,7 @@ enum OpenFluxHostProcess {
       )
     }
 
-    guard LoopbackPortWait.ready(
+    guard await LoopbackPortWait.waitUntilReady(
       host: host,
       port: port,
       timeoutMs: LoopbackPortWait.hostReadyTimeoutMs
@@ -56,12 +100,66 @@ enum OpenFluxHostProcess {
         userInfo: [NSLocalizedDescriptionKey: "OpenFlux SOCKS not ready on \(socks)"]
       )
     }
+    guard await waitUntilConnected(timeoutMs: LoopbackPortWait.hostConnectedTimeoutMs) else {
+      OpenFluxNative.stop()
+      throw NSError(
+        domain: "OpenFluxHostProcess",
+        code: 3,
+        userInfo: [NSLocalizedDescriptionKey: "OpenFlux \(decoded.transport) not connected"]
+      )
+    }
+    _ = ingestCarrierLog()
     beginBackgroundKeepAlive()
+    beginCarrierWatch()
   }
 
-  static func stop() {
-    OpenFluxNative.stop()
-    endBackgroundKeepAlive()
+  private static func waitUntilConnected(timeoutMs: UInt64) async -> Bool {
+    let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
+    while Date() < deadline {
+      if OpenFluxNative.isConnected() { return true }
+      if !OpenFluxNative.isRunning() { return false }
+      try? await Task.sleep(nanoseconds: LoopbackPortWait.pollMs * 1_000_000)
+    }
+    return OpenFluxNative.isConnected()
+  }
+
+  private static func beginCarrierWatch() {
+    stateLock.lock()
+    let already = watchTask != nil
+    stateLock.unlock()
+    guard !already else { return }
+    let task = Task.detached(priority: .utility) {
+      while !Task.isCancelled, OpenFluxNative.isRunning() {
+        let fresh = ingestCarrierLog()
+        if !fresh.isEmpty { onCarrierIPs?(fresh) }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+      }
+      stateLock.lock()
+      watchTask = nil
+      stateLock.unlock()
+    }
+    stateLock.lock()
+    if watchTask == nil { watchTask = task } else { task.cancel() }
+    stateLock.unlock()
+  }
+
+  /// Drain liboflux log, resolve new media/ICE hosts, return newly seen public IPv4s.
+  @discardableResult
+  private static func ingestCarrierLog() -> [String] {
+    guard let log = OpenFluxNative.readLog(), !log.isEmpty else { return [] }
+    let parsed = OpenFluxLink.carrierEndpoints(in: log)
+    var found = Set(parsed.ips)
+    for host in parsed.hosts {
+      if let ips = try? UplinkIPv4Resolver.resolve(host) {
+        for ip in ips where OpenFluxLink.isPublicIPv4(ip) { found.insert(ip) }
+      }
+    }
+    guard !found.isEmpty else { return [] }
+    stateLock.lock()
+    let added = found.subtracting(carrierIPs)
+    carrierIPs.formUnion(added)
+    stateLock.unlock()
+    return added.sorted()
   }
 
   /// iOS: silent audio keeps host (liboflux SOCKS) from suspending while WL runs.

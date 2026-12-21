@@ -154,7 +154,12 @@ struct SingBoxConnectPlan {
 
     /// Carrier roots kept outside TUN (domain_suffix → dns-direct + NE exclude).
     static let openfluxAntiLoopDomains: [String] = [
-        "boards.yandex.ru", "yandex.ru", "yandex.net",
+        "boards.yandex.ru",
+        "cloud-api.yandex.ru",
+        "rtc.yandex.net",
+        "telemost.yandex.ru",
+        "yandex.net",
+        "yandex.ru",
     ]
 
     private static func of(

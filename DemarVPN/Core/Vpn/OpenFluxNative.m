@@ -9,14 +9,15 @@
 
 @implementation OpenFluxNative
 
-+ (nullable NSString *)startBoardsWithURL:(NSString *)boardsURL
-                                   secret:(NSString *)secret
-                                socksHost:(NSString *)socksHost
-                                socksPort:(int)socksPort
-                              cookieStore:(NSString *)cookieStorePath {
++ (nullable NSString *)startClientWithTransport:(NSString *)transport
+                                            url:(NSString *)url
+                                         secret:(NSString *)secret
+                                      socksHost:(NSString *)socksHost
+                                      socksPort:(int)socksPort
+                                    cookieStore:(NSString *)cookieStorePath {
 #if DEMAR_HAS_LIBOFLUX
-  if (boardsURL.length == 0 || secret.length == 0) {
-    return @"openflux: missing boards url or secret";
+  if (transport.length == 0 || url.length == 0 || secret.length == 0) {
+    return @"openflux: missing transport, url or secret";
   }
   NSString *host = socksHost.length ? socksHost : @"127.0.0.1";
   int port = socksPort > 0 ? socksPort : 11080;
@@ -29,8 +30,8 @@
   }
 
   int rc = OpenFluxStartClient(
-      (char *)"boards",
-      (char *)boardsURL.UTF8String,
+      (char *)transport.UTF8String,
+      (char *)url.UTF8String,
       (char *)socks.UTF8String,
       (char *)"",
       (char *)"");
@@ -44,7 +45,7 @@
     default: return [NSString stringWithFormat:@"openflux start failed (code %d)", rc];
   }
 #else
-  (void)boardsURL; (void)secret; (void)socksHost; (void)socksPort; (void)cookieStorePath;
+  (void)transport; (void)url; (void)secret; (void)socksHost; (void)socksPort; (void)cookieStorePath;
   return @"openflux lib not linked on this platform";
 #endif
 }
@@ -60,6 +61,26 @@
   return OpenFluxIsRunning() != 0;
 #else
   return NO;
+#endif
+}
+
++ (BOOL)isConnected {
+#if DEMAR_HAS_LIBOFLUX
+  return OpenFluxIsConnected() != 0;
+#else
+  return NO;
+#endif
+}
+
++ (nullable NSString *)readLog {
+#if DEMAR_HAS_LIBOFLUX
+  char *raw = OpenFluxReadLog();
+  if (raw == NULL) return nil;
+  NSString *text = [NSString stringWithUTF8String:raw];
+  OpenFluxFreeString(raw);
+  return text;
+#else
+  return nil;
 #endif
 }
 

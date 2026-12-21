@@ -236,10 +236,18 @@ extension AppState {
     /// "connected" with a dead :11080 — restore before traffic is expected again.
     func ensureOpenFluxHostIfNeeded() {
         guard VpnSharedStore.loadOpenFluxSidecar() != nil else { return }
-        do {
-            try OpenFluxHostProcess.ensureSidecarRunning()
-        } catch {
-            AppLog.shared.append("[vpn] openflux ensure failed: \(error.localizedDescription)")
+        guard !OpenFluxHostProcess.isRunning else {
+            OpenFluxHostProcess.beginBackgroundKeepAlive()
+            return
+        }
+        Task.detached(priority: .utility) {
+            do {
+                try await OpenFluxHostProcess.ensureSidecarRunning()
+            } catch {
+                await MainActor.run {
+                    AppLog.shared.append("[vpn] openflux ensure failed: \(error.localizedDescription)")
+                }
+            }
         }
     }
 

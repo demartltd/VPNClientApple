@@ -11,7 +11,10 @@ struct DemarVPNApp: App {
         FontAwesomeBrands.register()
         AppTheme.configureAppearance()
         VpnHostHooks.ensureOpenFluxForReconnect = {
-            try OpenFluxHostProcess.ensureSidecarRunning()
+            try await OpenFluxHostProcess.ensureSidecarRunning()
+        }
+        OpenFluxHostProcess.onCarrierIPs = { ips in
+            NativeVpnService.mergeCarrierExcludes(ips)
         }
     }
 

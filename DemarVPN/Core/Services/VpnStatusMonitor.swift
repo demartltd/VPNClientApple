@@ -560,11 +560,18 @@ final class VpnStatusMonitor {
         }
         guard VpnSharedStore.loadOpenFluxSidecar() != nil else { return }
         guard !OpenFluxHostProcess.isRunning else { return }
-        do {
-            try OpenFluxHostProcess.ensureSidecarRunning()
-            AppLog.shared.append("[vpn] openflux socks revived while NE \(Self.neStatusLabel(neStatus))")
-        } catch {
-            AppLog.shared.append("[vpn] openflux revive failed: \(error.localizedDescription)")
+        let label = Self.neStatusLabel(neStatus)
+        Task.detached(priority: .utility) {
+            do {
+                try await OpenFluxHostProcess.ensureSidecarRunning()
+                await MainActor.run {
+                    AppLog.shared.append("[vpn] openflux socks revived while NE \(label)")
+                }
+            } catch {
+                await MainActor.run {
+                    AppLog.shared.append("[vpn] openflux revive failed: \(error.localizedDescription)")
+                }
+            }
         }
     }
 

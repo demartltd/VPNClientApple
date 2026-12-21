@@ -1,16 +1,17 @@
 import Foundation
 import zlib
 
-/// Decoded `openflux://v1` share link (Yandex Boards carrier).
+/// Decoded `openflux://v1` share link (Yandex Telemost / Boards carrier).
 struct OpenFluxLinkConfig: Equatable, Sendable {
     let secret: String
-    let boardsUrl: String
+    let carrierUrl: String
+    let transport: String
 }
 
 enum OpenFluxLink {
     private static let prefix = "openflux://v1/"
     private static let maxPayload = 16 * 1024
-    private static let transport = "boards"
+    private static let known: Set<String> = ["telemost", "boards", "yandex", "vyandex", "mailru"]
 
     static func decode(_ link: String) throws -> OpenFluxLinkConfig {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,25 +27,61 @@ enum OpenFluxLink {
         }
         let secret = ((json["secret"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard secret.count >= 16 else { throw DecodeError.shortSecret }
+        var transport = ""
         var url = ""
         if let transports = json["transports"] as? [[String: Any]] {
-            for t in transports where (t["type"] as? String) == transport {
+            for t in transports {
+                let type = ((t["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let u = ((t["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !u.isEmpty {
+                if type.isEmpty || u.isEmpty { continue }
+                if known.contains(type) || transport.isEmpty {
+                    transport = type
                     url = u
-                    break
+                    if known.contains(type) { break }
                 }
             }
         }
         if url.isEmpty {
             url = ((json["context"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !url.isEmpty else { throw DecodeError.boardsUrlMissing }
-        return OpenFluxLinkConfig(secret: secret, boardsUrl: url)
+        if transport.isEmpty {
+            let lower = url.lowercased()
+            if lower.contains("telemost.yandex") { transport = "telemost" }
+            else if lower.contains("boards.yandex") { transport = "boards" }
+            else { transport = "telemost" }
+        }
+        guard !url.isEmpty else { throw DecodeError.carrierUrlMissing }
+        return OpenFluxLinkConfig(secret: secret, carrierUrl: url, transport: transport)
+    }
+
+    /// Public IPv4 and media/ICE hosts from liboflux Telemost log lines.
+    static func carrierEndpoints(in log: String) -> (ips: [String], hosts: [String]) {
+        var ips = Set<String>()
+        var hosts = Set<String>()
+        for line in log.split(whereSeparator: \.isNewline) {
+            let text = String(line)
+            guard text.contains("[Telemost]") || text.contains("telemost") || text.contains("stun:")
+                || text.contains("turn:")
+            else { continue }
+            if let media = firstMatch(text, pattern: #"media=(\S+)"#),
+               let host = URL(string: media)?.host?.lowercased(), !host.isEmpty
+            {
+                hosts.insert(host)
+            }
+            for ip in allMatches(text, pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#) where isPublicIPv4(ip) {
+                ips.insert(ip)
+            }
+            for host in allMatches(text, pattern: #"(?:stun|turn)s?:([^:\s]+)"#) {
+                let h = host.lowercased()
+                if isPublicIPv4(h) { ips.insert(h) }
+                else if h.contains(".") { hosts.insert(h) }
+            }
+        }
+        return (ips.sorted(), hosts.sorted())
     }
 
     enum DecodeError: Error {
-        case notOpenFluxLink, badBase64, payloadTooLarge, badJSON, shortSecret, boardsUrlMissing, inflateFailed
+        case notOpenFluxLink, badBase64, payloadTooLarge, badJSON, shortSecret, carrierUrlMissing, inflateFailed
     }
 
     private static func normalizeBody(_ b: String) -> String {
@@ -92,6 +129,32 @@ enum OpenFluxLink {
             throw DecodeError.inflateFailed
         }
         throw DecodeError.inflateFailed
+    }
+
+    private static func firstMatch(_ text: String, pattern: String) -> String? {
+        allMatches(text, pattern: pattern).first
+    }
+
+    private static func allMatches(_ text: String, pattern: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return re.matches(in: text, range: range).compactMap { m in
+            let idx = m.numberOfRanges > 1 ? 1 : 0
+            guard let r = Range(m.range(at: idx), in: text) else { return nil }
+            return String(text[r])
+        }
+    }
+
+    /// Destination excludes must not swallow the phone's own LAN / loopback.
+    static func isPublicIPv4(_ raw: String) -> Bool {
+        let p = raw.split(separator: ".").compactMap { UInt8($0) }
+        guard p.count == 4 else { return false }
+        if p[0] == 0 || p[0] == 10 || p[0] == 127 || p[0] >= 224 { return false }
+        if p[0] == 169 && p[1] == 254 { return false }
+        if p[0] == 172 && (16...31).contains(p[1]) { return false }
+        if p[0] == 192 && p[1] == 168 { return false }
+        if p[0] == 100 && (64...127).contains(p[1]) { return false }
+        return true
     }
 }
 

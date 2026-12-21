@@ -4,14 +4,39 @@ import XCTest
 final class OpenFluxTests: XCTestCase {
     /// Same fixture as Android `ServersApiParseTest.parseOpenFlux_fromClientConfigJson`.
     private let fixtureLink =
+        "openflux://v1/lY1bCsIwEEXX0vvdNtZH1WxF_IjJQJCahJkptJTuXSq6AP8OXM49C4Q8k8J-oen6xkfHUlWo4XNSmrY1qhaxxigN9Mqi7exSoKnl0TxNtz8cT_35ct1t9PECeVg8nPpIATWUXZKSWQX2tkDnQrD4vaHGyMOfmfW-vgE"
+    private let telemostUrl = "https://telemost.yandex.ru/j/12345678901234"
+    private let boardsFixtureLink =
         "openflux://v1/rY5RCoMwEETP4n6rMa01MSA9SOnHJllJoagkK1XEuxelR-jfMA_ezAaJXCQG8wuFbAoXMKYsgxzcODAtBw3MUzJC2BGjT-WKg6eljLP4hBfT2Yp7wBS6-tairRX2lZS2aTVdVN9qVelayqt26tR6cmDAIrtAHnLgiEOaxsgJzGMDXic6-DkGOczx_d8P-3P_Ag"
-    private let boardsUrl =
-        "https://boards.yandex.ru/whiteboard/?hash=459ab47af011b698e27f9870841138c7"
 
     func testDecodeOpenFluxLink() throws {
         let cfg = try OpenFluxLink.decode(fixtureLink)
         XCTAssertEqual(cfg.secret, "secret-16-chars!!")
-        XCTAssertEqual(cfg.boardsUrl, boardsUrl)
+        XCTAssertEqual(cfg.carrierUrl, telemostUrl)
+        XCTAssertEqual(cfg.transport, "telemost")
+    }
+
+    func testDecodeBoardsLinkFallback() throws {
+        let cfg = try OpenFluxLink.decode(boardsFixtureLink)
+        XCTAssertEqual(cfg.transport, "boards")
+        XCTAssertEqual(
+            cfg.carrierUrl,
+            "https://boards.yandex.ru/whiteboard/?hash=459ab47af011b698e27f9870841138c7"
+        )
+    }
+
+    func testCarrierEndpointsFromTelemostLog() {
+        let log = """
+        [Telemost] joined: room=1 peer=2 media=wss://mss.rtc.yandex.net/sfu
+        [Telemost] lane 0 publisher path: host 192.168.1.4:5000 -> srflx 203.0.113.40:3478 [client]
+        ice stun:stun.rtc.yandex.net:3478 turn:198.51.100.9:443
+        """
+        let parsed = OpenFluxLink.carrierEndpoints(in: log)
+        XCTAssertTrue(parsed.hosts.contains("mss.rtc.yandex.net"))
+        XCTAssertTrue(parsed.hosts.contains("stun.rtc.yandex.net"))
+        XCTAssertTrue(parsed.ips.contains("203.0.113.40"))
+        XCTAssertTrue(parsed.ips.contains("198.51.100.9"))
+        XCTAssertFalse(parsed.ips.contains("192.168.1.4"))
     }
 
     func testParseOpenFluxFromClientConfigJson() throws {
@@ -61,10 +86,16 @@ final class OpenFluxTests: XCTestCase {
         XCTAssertEqual(plan.uplinkHost, "127.0.0.1")
         XCTAssertTrue(plan.directIPs.isEmpty)
         XCTAssertTrue(plan.tun.uplinkDomains.isEmpty)
-        // Same carrier list as Android OPENFLUX_ANTI_LOOP_DOMAINS (merged into bypassHosts at connect).
         XCTAssertEqual(
             SingBoxConnectPlan.openfluxAntiLoopDomains,
-            ["boards.yandex.ru", "yandex.ru", "yandex.net"]
+            [
+                "boards.yandex.ru",
+                "cloud-api.yandex.ru",
+                "rtc.yandex.net",
+                "telemost.yandex.ru",
+                "yandex.net",
+                "yandex.ru",
+            ]
         )
         let json = try SingBoxConfigBuilder.buildTunConfigJson(
             plan: plan,
@@ -81,10 +112,9 @@ final class OpenFluxTests: XCTestCase {
         XCTAssertEqual(proxy["version"] as? String, "5")
         let dns = try XCTUnwrap(root["dns"] as? [String: Any])
         let dnsRules = try XCTUnwrap(dns["rules"] as? [[String: Any]])
-        let hasBoards = dnsRules.contains { rule in
-            (rule["domain_suffix"] as? [String])?.contains("boards.yandex.ru") == true
-        }
-        XCTAssertTrue(hasBoards, "anti-loop boards.yandex.ru must be dns-direct via bypassHosts")
+        let suffixes = dnsRules.compactMap { $0["domain_suffix"] as? [String] }.flatMap { $0 }
+        XCTAssertTrue(suffixes.contains("telemost.yandex.ru"))
+        XCTAssertTrue(suffixes.contains("cloud-api.yandex.ru"))
     }
 
     func testBlankSocksUsesDefaults() {
