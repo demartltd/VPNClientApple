@@ -81,6 +81,7 @@ enum OpenFluxHostProcess {
       socksPort: Int32(port),
       cookieStore: cookiesURL.path
     ) {
+      await dumpCarrierLog()
       throw NSError(
         domain: "OpenFluxHostProcess",
         code: 1,
@@ -93,6 +94,7 @@ enum OpenFluxHostProcess {
       port: port,
       timeoutMs: LoopbackPortWait.hostReadyTimeoutMs
     ) else {
+      await dumpCarrierLog()
       OpenFluxNative.stop()
       throw NSError(
         domain: "OpenFluxHostProcess",
@@ -101,6 +103,8 @@ enum OpenFluxHostProcess {
       )
     }
     guard await waitUntilConnected(timeoutMs: LoopbackPortWait.hostConnectedTimeoutMs) else {
+      // readLog clears the liboflux buffer — dump before stop() or the WS reason is gone.
+      await dumpCarrierLog()
       OpenFluxNative.stop()
       throw NSError(
         domain: "OpenFluxHostProcess",
@@ -108,7 +112,7 @@ enum OpenFluxHostProcess {
         userInfo: [NSLocalizedDescriptionKey: "OpenFlux \(decoded.transport) not connected"]
       )
     }
-    _ = ingestCarrierLog()
+    await dumpCarrierLog()
     beginBackgroundKeepAlive()
     beginCarrierWatch()
   }
@@ -143,10 +147,27 @@ enum OpenFluxHostProcess {
     stateLock.unlock()
   }
 
+  /// Drain liboflux log into the app journal. Call before `stop()` — `readLog` clears the buffer.
+  private static func dumpCarrierLog() async {
+    guard let log = OpenFluxNative.readLog(), !log.isEmpty else { return }
+    let lines = OpenFluxLink.journalLines(in: log)
+    if !lines.isEmpty {
+      await MainActor.run {
+        AppLog.shared.append(contentsOf: lines.map { "[ofx] \($0)" })
+      }
+    }
+    rememberCarrierEndpoints(in: log)
+  }
+
   /// Drain liboflux log, resolve new media/ICE hosts, return newly seen public IPv4s.
   @discardableResult
   private static func ingestCarrierLog() -> [String] {
     guard let log = OpenFluxNative.readLog(), !log.isEmpty else { return [] }
+    return rememberCarrierEndpoints(in: log)
+  }
+
+  @discardableResult
+  private static func rememberCarrierEndpoints(in log: String) -> [String] {
     let parsed = OpenFluxLink.carrierEndpoints(in: log)
     var found = Set(parsed.ips)
     for host in parsed.hosts {

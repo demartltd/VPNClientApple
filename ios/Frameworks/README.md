@@ -14,7 +14,7 @@ Network Extension **нельзя** запускать `sing-box` через `pos
 
 iOS запрещает `posix_spawn` в app/NE; на macOS та же схема для одного Go runtime на процесс. OpenFlux SOCKS — **liboflux** в DemarVPN (не в Packet Tunnel — там Libbox).
 
-Локально: `./scripts/openflux-build-apple.sh` (pin `3293d708…`, как Android / exit host).
+Локально: `./scripts/openflux-build-apple.sh` (pin `3293d708…`, как Android / exit host). Скрипт патчит Telemost на IPv4-first dial перед сборкой.
 
 - `ios/Frameworks/OpenFlux/liboflux.h`
 - `ios/Frameworks/OpenFlux/iphoneos/liboflux.a`

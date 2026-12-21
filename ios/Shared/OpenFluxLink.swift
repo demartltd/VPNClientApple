@@ -80,6 +80,18 @@ enum OpenFluxLink {
         return (ips.sorted(), hosts.sorted())
     }
 
+    /// liboflux lines worth keeping in the app journal (WS / ICE / start errors).
+    static func journalLines(in log: String) -> [String] {
+        log.split(whereSeparator: \.isNewline).compactMap { raw in
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { return nil }
+            if line.contains("[Telemost]") || line.contains("[ERROR]") || line.contains("[BRIDGE]") {
+                return line
+            }
+            return nil
+        }
+    }
+
     enum DecodeError: Error {
         case notOpenFluxLink, badBase64, payloadTooLarge, badJSON, shortSecret, carrierUrlMissing, inflateFailed
     }

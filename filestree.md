@@ -157,7 +157,7 @@ ios/
 │   ├── VpnSharedStore+Heartbeat.swift # heartbeat, throughput, start failure
 │   ├── OpenFluxSocksProfile.swift     # OpenFlux / White List (local SOCKS)
 │   ├── OpenFluxLink.swift             # decode openflux://v1 → secret + transport + carrier URL
-│   ├── OpenFluxHostProcess.swift      # host liboflux SOCKS + iOS silent-audio keep-alive
+│   ├── OpenFluxHostProcess.swift      # host liboflux SOCKS, Telemost journal, iOS keep-alive
 │   ├── VpnHostHooks.swift             # host-only OpenFlux reconnect hook
 │   ├── LoopbackPortWait.swift         # shared TCP poll for host/NE SOCKS ready
 │   ├── TunBypassCidrs.swift           # geoip CIDR sidecars → NEIPv4Route (cached)

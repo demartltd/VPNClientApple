@@ -39,6 +39,24 @@ final class OpenFluxTests: XCTestCase {
         XCTAssertFalse(parsed.ips.contains("192.168.1.4"))
     }
 
+    func testJournalLinesKeepTelemostWsAndIce() {
+        let log = """
+        [ANDROID] Запуск прокси-транспорта
+        [Telemost] WS dial -> wss://mss.rtc.yandex.net/sfu
+        [Telemost] WS dial failed (status 0): i/o timeout
+        [Telemost] publisher ICE state=failed [CLIENT]
+        [ERROR] Ошибка запуска прокси: timeout
+        [BRIDGE] start: failed
+        noise without a tag
+        """
+        let lines = OpenFluxLink.journalLines(in: log)
+        XCTAssertEqual(lines.count, 5)
+        XCTAssertTrue(lines.contains("[Telemost] WS dial -> wss://mss.rtc.yandex.net/sfu"))
+        XCTAssertTrue(lines.contains("[Telemost] WS dial failed (status 0): i/o timeout"))
+        XCTAssertTrue(lines.contains("[Telemost] publisher ICE state=failed [CLIENT]"))
+        XCTAssertFalse(lines.contains(where: { $0.contains("noise") }))
+    }
+
     func testParseOpenFluxFromClientConfigJson() throws {
         let config: [String: Any] = [
             "engine": "openflux_socks",
